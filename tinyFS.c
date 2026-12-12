@@ -96,3 +96,78 @@ int tfs_closeFile(fileDescriptor FD){
     filePointer[FD] = 0;
     return 0;
 }
+
+int tfs_writeFile(fileDescriptor FD,char *buffer, int size){
+    if (mountedDisk < 0)
+        return -1;
+
+    if (FD < 0 || FD >= MAX_OPEN_FILES || fileTable[FD].inUse == 0)
+        return -1;
+
+    /*Writes buffer ‘buffer’ of size ‘size’, which represents an entire file’s content, to the file system. Previous content (if any) will be completely lost. Sets the file pointer to 0 (the start of file) when done. */
+
+    //calculate the number of blocks needed to store the file
+    int numBlocks = (size + BLOCKSIZE - 1) / BLOCKSIZE;
+    for (int i = 0; i < numBlocks; i++) {
+        char block[BLOCKSIZE];
+        memset(block, 0x00, BLOCKSIZE);
+        int bytesToWrite = (i == numBlocks - 1) ? (size % BLOCKSIZE) : BLOCKSIZE;
+        if (bytesToWrite == 0) bytesToWrite = BLOCKSIZE;
+        memcpy(block, buffer + i * BLOCKSIZE, bytesToWrite);
+        if (writeBlock(mountedDisk, i, block) < 0)
+            return -1;
+    }
+    
+    //reset file pointer
+    filePointer[FD] = 0;
+
+    return 0;
+}
+
+int tfs_deleteFile(fileDescriptor FD){
+    if (mountedDisk < 0)
+        return -1;
+
+    if (FD < 0 || FD >= MAX_OPEN_FILES || fileTable[FD].inUse == 0)
+        return -1;
+
+    // Mark the file as not in use
+    fileTable[FD].inUse = 0;
+    memset(fileTable[FD].name, 0, MAX_FILENAME_LENGTH);
+    filePointer[FD] = 0;
+
+    //TODO: mark block as free, after implementing that
+    return 0;
+}
+
+int tfs_readByte(fileDescriptor FD, char *buffer){
+    if (mountedDisk < 0)
+        return -1;
+
+    if (FD < 0 || FD >= MAX_OPEN_FILES || fileTable[FD].inUse == 0)
+        return -1;
+
+    int blockNum = filePointer[FD] / BLOCKSIZE;
+    int offset = filePointer[FD] % BLOCKSIZE;
+    char block[BLOCKSIZE];
+    if (readBlock(mountedDisk, blockNum, block) < 0)
+        return -1;
+
+    *buffer = block[offset];
+    filePointer[FD]++;
+    return 0;
+}
+//move the file pointer to the specified offset within the file (absolute positioning)
+int tfs_seek(fileDescriptor FD, int offset){
+    if (mountedDisk < 0)
+        return -1;
+
+    if (FD < 0 || FD >= MAX_OPEN_FILES || fileTable[FD].inUse == 0)
+        return -1;
+
+    if (offset < 0)
+        return -1;
+
+    filePointer[FD] = offset;
+    return 0;
+}

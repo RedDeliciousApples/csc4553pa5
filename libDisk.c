@@ -55,7 +55,13 @@ int closeDisk(int disk)
 
 int readBlock(int disk, int bNum, void *block)
 {
+    struct stat diskInfo;
+
     if (disk < 0 || bNum < 0 || block == NULL)
+        return -1;
+
+    if (fstat(disk, &diskInfo) < 0 || !S_ISREG(diskInfo.st_mode) ||
+        (off_t)bNum >= diskInfo.st_size / BLOCKSIZE)
         return -1;
 
     off_t offset = (off_t)bNum * BLOCKSIZE;
@@ -71,7 +77,13 @@ int readBlock(int disk, int bNum, void *block)
 
 int writeBlock(int disk, int bNum, void *block)
 {
+    struct stat diskInfo;
+
     if (disk < 0 || bNum < 0 || block == NULL)
+        return -1;
+
+    if (fstat(disk, &diskInfo) < 0 || !S_ISREG(diskInfo.st_mode) ||
+        (off_t)bNum >= diskInfo.st_size / BLOCKSIZE)
         return -1;
 
     off_t offset = (off_t)bNum * BLOCKSIZE;
