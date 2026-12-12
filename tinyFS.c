@@ -55,7 +55,6 @@ int tfs_mount(char *diskname){
 }
 int tfs_unmount(void){
     //unmount the currently mounted disk
-    //assuming we have a global variable for the mounted disk
     extern int mountedDisk;
     if (mountedDisk < 0)
         return -1;
