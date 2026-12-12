@@ -1,7 +1,7 @@
 #include "libDisk.h"
 #ifndef TINYFS_H
 #define TINYFS_H
-
+static const int MAGIC_NUMBER = 0x44; //on the second byte of every block
 /* use as a special type to keep track of files */ 	 
 typedef int fileDescriptor; 
 /* Makes a blank TinyFS file system of size nBytes on the unix file specified by ‘filename’. This function should use the emulated disk library to open the specified unix file, and upon success, format the file to be a mountable disk. This includes initializing all data to 0x00, setting magic numbers, initializing and writing the superblock and free blocks. Must return a specified success/error code. */ 
