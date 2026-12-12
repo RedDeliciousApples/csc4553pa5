@@ -52,3 +52,35 @@ int closeDisk(int disk)
         return -1;
     return close(disk);
 }
+
+int readBlock(int disk, int bNum, void *block)
+{
+    if (disk < 0 || bNum < 0 || block == NULL)
+        return -1;
+
+    off_t offset = (off_t)bNum * BLOCKSIZE;
+    if (lseek(disk, offset, SEEK_SET) < 0)
+        return -1;
+
+    ssize_t bytesRead = read(disk, block, BLOCKSIZE);
+    if (bytesRead != BLOCKSIZE)
+        return -1;
+
+    return 0;
+}
+
+int writeBlock(int disk, int bNum, void *block)
+{
+    if (disk < 0 || bNum < 0 || block == NULL)
+        return -1;
+
+    off_t offset = (off_t)bNum * BLOCKSIZE;
+    if (lseek(disk, offset, SEEK_SET) < 0)
+        return -1;
+
+    ssize_t bytesWritten = write(disk, block, BLOCKSIZE);
+    if (bytesWritten != BLOCKSIZE)
+        return -1;
+
+    return 0;
+}
