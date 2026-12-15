@@ -207,3 +207,99 @@ int tfs_unmount(void)
     memset(filePointer, 0, sizeof(filePointer));
      return 0;
  }
+
+ 
+static int load_superblock(unsigned char *superblock)
+{
+ if (mountedDisk < 0 ||
+     readBlock(mountedDisk, 0, superblock) < 0 ||
+     superblock[0] != 1 ||
+     superblock[1] != MAGIC_NUMBER ||
+     get_u16(superblock, 4) !=
+         (unsigned int)mountedBlockCount ||
+     !valid_block_pointer(superblock[6]) ||
+     !valid_block_pointer(superblock[7]))
+     return -1;
+
+ return 0;
+}
+
+static int read_inode(unsigned char blockNumber, unsigned char *inode)
+{
+ if (blockNumber == 0 || !valid_block_pointer(blockNumber) ||
+     readBlock(mountedDisk, blockNumber, inode) < 0 ||
+     inode[0] != 2 ||
+     inode[1] != MAGIC_NUMBER ||
+     !valid_block_pointer(inode[2]) ||
+     !valid_block_pointer(inode[17]))
+     return -1;
+
+ return 0;
+}
+
+static int count_typed_chain(unsigned char firstBlock, unsigned char type,
+                          int *count)
+{
+ unsigned char current = firstBlock;
+ int total = 0;
+
+    while (current != 0) {
+        unsigned char block[BLOCKSIZE];
+
+        if (!valid_block_pointer(current) || total >= mountedBlockCount ||
+            readBlock(mountedDisk, current, block) < 0 ||
+            block[0] != type ||
+            block[1] != MAGIC_NUMBER ||
+            !valid_block_pointer(block[2]))
+            return -1;
+
+        current = block[2];
+       total++;
+   }
+
+    *count = total;
+    return 0;
+}
+
+static int validate_mounted_image(void)
+{
+    unsigned char superblock[BLOCKSIZE];
+    unsigned char current;
+    int count;
+    int visited = 0;
+
+    if (load_superblock(superblock) < 0 ||
+        count_typed_chain(superblock[6], 2, &count) < 0 ||
+        count_typed_chain(superblock[7], 4, &count) < 0)
+        return -1;
+
+    current = superblock[6];
+    while (current != 0) {
+        unsigned char inode[BLOCKSIZE];
+
+        if (visited >= mountedBlockCount || read_inode(current, inode) < 0 ||
+            count_typed_chain(inode[17], 3, &count) < 0)
+            return -1;
+
+        current = inode[2];
+        visited++;
+    }
+
+    for (int i = 1; i < mountedBlockCount; i++) {
+        unsigned char block[BLOCKSIZE];
+
+        if (readBlock(mountedDisk, i, block) < 0 ||
+            block[1] != MAGIC_NUMBER ||
+            (block[0] != 2 &&
+             block[0] != 3 &&
+             block[0] != 4) ||
+            !valid_block_pointer(block[2]))
+           return -1;
+
+        if (block[0] == 2 &&
+            !valid_block_pointer(block[17]))
+            return -1;
+    }
+
+    return 0;
+}
