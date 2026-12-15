@@ -2,6 +2,7 @@
 #define TINYFS_H
 
 #include "libDisk.h"
+#include "tinyFS_errno.h"
 
 #define MAGIC_NUMBER 0x44
 
