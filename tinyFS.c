@@ -3,6 +3,7 @@
 #include "tinyFS.h"
 
 #include <stdint.h>
+#include <sys/stat.h>
 #include <string.h>
 
 int mountedDisk = -1;
@@ -26,6 +27,49 @@ static unsigned int get_u16(const unsigned char *block, int offset)
 static int valid_block_pointer(unsigned char blockNumber)
 {
     return blockNumber == 0 || blockNumber < mountedBlockCount;
+}
+
+static int validate_mounted_image(void)
+{
+    unsigned char superblock[BLOCKSIZE];
+    unsigned char current;
+    int count;
+    int visited = 0;
+
+    if (load_superblock(superblock) < 0 ||
+        count_typed_chain(superblock[6], 2, &count) < 0 ||
+        count_typed_chain(superblock[7], 4, &count) < 0)
+        return -1;
+
+    current = superblock[6];
+    while (current != 0) {
+        unsigned char inode[BLOCKSIZE];
+
+        if (visited >= mountedBlockCount || read_inode(current, inode) < 0 ||
+            count_typed_chain(inode[17], 3, &count) < 0)
+            return -1;
+
+        current = inode[2];
+        visited++;
+    }
+
+    for (int i = 1; i < mountedBlockCount; i++) {
+        unsigned char block[BLOCKSIZE];
+
+        if (readBlock(mountedDisk, i, block) < 0 ||
+            block[1] != MAGIC_NUMBER ||
+            (block[0] != 2 &&
+             block[0] != 3 &&
+             block[0] != 4) ||
+            !valid_block_pointer(block[2]))
+           return -1;
+
+        if (block[0] == 2 &&
+            !valid_block_pointer(block[17]))
+            return -1;
+    }
+
+    return 0;
 }
 
 int tfs_mkfs(char *filename, int nBytes)
@@ -69,27 +113,50 @@ int tfs_mkfs(char *filename, int nBytes)
     return closeDisk(disk) < 0 ? -1 : 0;
 }
 
-int tfs_mount(char *diskname){
-    
-    int disk = openDisk(diskname, 0);
-    if (disk < 0)
-        return -1;
+int tfs_mount(char *diskname)
+{
+    int disk;
+    int blockCount;
+    struct stat diskInfo;
+    unsigned char superblock[BLOCKSIZE];
 
-    char block[BLOCKSIZE];
-    if (readBlock(disk, 0, block) < 0) {
-        closeDisk(disk);
-        return -1;
-    }
-    //check if filesystem is correct type
-    if (block[1] != MAGIC_NUMBER) {
-        closeDisk(disk);
-        return -1;
-    }
+    if (mountedDisk >= 0 || diskname == NULL)
+       return -1;
 
-    //disk is successfully mounted
-    mountedDisk = disk; // set the global mounted disk variable
-    return 0;
-}
+    disk = openDisk(diskname, 0);
+     if (disk < 0)
+         return -1;
+
+      if (fstat(disk, &diskInfo) < 0 ||
+      diskInfo.st_size % BLOCKSIZE != 0 ||
+      diskInfo.st_size / BLOCKSIZE > 256 ||
+      diskInfo.st_size / BLOCKSIZE < 1 ||
+      readBlock(disk, 0, superblock) < 0 ||
+      superblock[0] != 1 ||
+      superblock[1] != MAGIC_NUMBER) {
+      closeDisk(disk);
+      return -1;
+  }
+
+  blockCount = (int)(diskInfo.st_size / BLOCKSIZE);
+  if (get_u16(superblock, 4) !=
+          (unsigned int)blockCount ||
+      superblock[6] >= blockCount ||
+      superblock[7] >= blockCount) {
+         closeDisk(disk);
+         return -1;
+     }
+
+    mountedDisk = disk;
+    mountedBlockCount = blockCount;
+    if (validate_mounted_image() < 0) {
+         closeDisk(disk);
+        mountedDisk = -1;
+        mountedBlockCount = 0;
+         return -1;
+     }
+    }
+ 
 
 
 fileDescriptor tfs_openFile(char *name){
@@ -261,45 +328,3 @@ static int count_typed_chain(unsigned char firstBlock, unsigned char type,
     return 0;
 }
 
-static int validate_mounted_image(void)
-{
-    unsigned char superblock[BLOCKSIZE];
-    unsigned char current;
-    int count;
-    int visited = 0;
-
-    if (load_superblock(superblock) < 0 ||
-        count_typed_chain(superblock[6], 2, &count) < 0 ||
-        count_typed_chain(superblock[7], 4, &count) < 0)
-        return -1;
-
-    current = superblock[6];
-    while (current != 0) {
-        unsigned char inode[BLOCKSIZE];
-
-        if (visited >= mountedBlockCount || read_inode(current, inode) < 0 ||
-            count_typed_chain(inode[17], 3, &count) < 0)
-            return -1;
-
-        current = inode[2];
-        visited++;
-    }
-
-    for (int i = 1; i < mountedBlockCount; i++) {
-        unsigned char block[BLOCKSIZE];
-
-        if (readBlock(mountedDisk, i, block) < 0 ||
-            block[1] != MAGIC_NUMBER ||
-            (block[0] != 2 &&
-             block[0] != 3 &&
-             block[0] != 4) ||
-            !valid_block_pointer(block[2]))
-           return -1;
-
-        if (block[0] == 2 &&
-            !valid_block_pointer(block[17]))
-            return -1;
-    }
-
-    return 0;
-}
