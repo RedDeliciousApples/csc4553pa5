@@ -365,30 +365,66 @@ int tfs_closeFile(fileDescriptor FD)
     return 0;
 }
 
-int tfs_writeFile(fileDescriptor FD,char *buffer, int size){
-    if (mountedDisk < 0)
-        return -1;
+int tfs_writeFile(fileDescriptor FD, char *buffer, int size)
+{
+  unsigned char inode[BLOCKSIZE];
+  unsigned char dataBlocks[256];
+  int oldBlockCount;
+  int freeBlockCount;
+  int dataBlockCount;
 
-    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
-        return -1;
+  if (mountedDisk < 0 || FD < 0 || FD >= 256 ||
+      !fileTable[FD].inUse || size < 0 || size > UINT16_MAX ||
+      (size > 0 && buffer == NULL) ||
+      read_inode((unsigned char)fileTable[FD].inodeBlock, inode) < 0)
+         return -1;
+ 
+  dataBlockCount = (size + BLOCKSIZE - 5) / (BLOCKSIZE - 4);
+  if (dataBlockCount > mountedBlockCount - 2 ||
+      count_typed_chain(inode[17], 3, &oldBlockCount) < 0 ||
+      count_free_blocks(&freeBlockCount) < 0 ||
+      dataBlockCount > freeBlockCount + oldBlockCount)
+         return -1;
+ 
+  if (free_chain(inode[17], 3) < 0)
+      return -1;
+ 
+  inode[17] = 0;
+  put_u16(inode, 15, 0);
+  if (writeBlock(mountedDisk, fileTable[FD].inodeBlock, inode) < 0)
+      return -1;
 
-    //calculate the number of blocks needed to store the file
-    int numBlocks = (size + BLOCKSIZE - 1) / BLOCKSIZE;
-    for (int i = 0; i < numBlocks; i++) {
-        char block[BLOCKSIZE];
-        memset(block, 0x00, BLOCKSIZE);
-        int bytesToWrite = (i == numBlocks - 1) ? (size % BLOCKSIZE) : BLOCKSIZE;
-        if (bytesToWrite == 0) bytesToWrite = BLOCKSIZE;
-        memcpy(block, buffer + i * BLOCKSIZE, bytesToWrite);
-        if (writeBlock(mountedDisk, i, block) < 0)
-            return -1;
-    }
-    
-    //reset file pointer
-    filePointer[FD] = 0;
+  for (int i = 0; i < dataBlockCount; i++) {
+      if (allocate_block(&dataBlocks[i]) < 0)
+             return -1;
+     }
 
-    return 0;
-}
+  for (int i = 0; i < dataBlockCount; i++) {
+      unsigned char block[BLOCKSIZE] = {0};
+      int offset = i * (BLOCKSIZE - 4);
+      int bytesToWrite = size - offset;
+
+      if (bytesToWrite > (BLOCKSIZE - 4))
+          bytesToWrite = (BLOCKSIZE - 4);
+
+      block[0] = 3;
+      block[1] = MAGIC_NUMBER;
+      block[2] =
+          (unsigned char)(i + 1 < dataBlockCount ? dataBlocks[i + 1] : 0);
+      memcpy(&block[4], buffer + offset,
+             (size_t)bytesToWrite);
+      if (writeBlock(mountedDisk, dataBlocks[i], block) < 0)
+          return -1;
+  }
+
+  inode[17] = (unsigned char)(dataBlockCount > 0 ? dataBlocks[0] : 0);
+  put_u16(inode, 15, (unsigned int)size);
+  if (writeBlock(mountedDisk, fileTable[FD].inodeBlock, inode) < 0)
+      return -1;
+
+  filePointer[FD] = 0;
+     return 0;
+ }
 
 int tfs_deleteFile(fileDescriptor FD){
     if (mountedDisk < 0)
