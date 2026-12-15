@@ -2,6 +2,7 @@
 
 #include "tinyFS.h"
 
+#include <ctype.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <string.h>
@@ -10,6 +11,12 @@ int mountedDisk = -1;
 FileTableEntry fileTable[256] = {0};
 int filePointer[256] = {0};
 static int mountedBlockCount;
+
+static int load_superblock(unsigned char *superblock);
+static int read_inode(unsigned char blockNumber, unsigned char *inode);
+static int count_typed_chain(unsigned char firstBlock, unsigned char type,
+                             int *count);
+static int validate_mounted_image(void);
 
 //adds 16 bits to block at offset
 static void put_u16(unsigned char *block, int offset, unsigned int value)
@@ -233,33 +240,66 @@ int tfs_mount(char *diskname)
  
 
 
-fileDescriptor tfs_openFile(char *name){
-    if (mountedDisk < 0)
+fileDescriptor tfs_openFile(char *name)
+{
+    unsigned char nameField[11];
+    unsigned char inodeNumber = 0;
+    unsigned char inode[BLOCKSIZE];
+    int descriptor = -1;
+    int result;
+
+    if (mountedDisk < 0 || make_name_field(name, nameField) < 0)
         return -1;
 
-    //create table entry for the file
-    fileDescriptor fd = -1;
-    //find an available slot in the file descriptor table
     for (int i = 0; i < 256; i++) {
-        if (fileTable[i].inUse == 0) {
-            fd = i;
-            fileTable[i].inUse = 1;
-            strncpy(fileTable[i].name, name, 11);
+        if (!fileTable[i].inUse) {
+            descriptor = i;
             break;
         }
     }
-    return fd;
+    if (descriptor < 0)
+        return -1;
+
+    result = find_inode(nameField, &inodeNumber, inode);
+    if (result < 0)
+        return -1;
+
+    if (result == 0) {
+        unsigned char superblock[BLOCKSIZE];
+
+        if (load_superblock(superblock) < 0 ||
+            allocate_block(&inodeNumber) < 0 ||
+            load_superblock(superblock) < 0)
+            return -1;
+
+        memset(inode, 0, sizeof(inode));
+        inode[0] = 2;
+        inode[1] = MAGIC_NUMBER;
+        inode[2] = superblock[6];
+        memcpy(&inode[4], nameField, 11);
+
+        if (writeBlock(mountedDisk, inodeNumber, inode) < 0)
+            return -1;
+
+        superblock[6] = inodeNumber;
+        if (writeBlock(mountedDisk, 0, superblock) < 0)
+            return -1;
+    }
+
+    fileTable[descriptor].inUse = 1;
+    fileTable[descriptor].inodeBlock = inodeNumber;
+    memcpy(fileTable[descriptor].name, nameField, 11);
+    filePointer[descriptor] = 0;
+    return descriptor;
 }
 
-int tfs_closeFile(fileDescriptor FD){
-    if (mountedDisk < 0)
+int tfs_closeFile(fileDescriptor FD)
+{
+    if (mountedDisk < 0 || FD < 0 || FD >= 256 ||
+        !fileTable[FD].inUse)
         return -1;
 
-    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
-        return -1;
-
-    fileTable[FD].inUse = 0;
-    memset(fileTable[FD].name, 0, 11);
+    memset(&fileTable[FD], 0, sizeof(fileTable[FD]));
     filePointer[FD] = 0;
     return 0;
 }
