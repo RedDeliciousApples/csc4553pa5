@@ -164,6 +164,29 @@ static int find_inode(const unsigned char name[11],
   return 0;
 }
 
+static int release_block(unsigned char blockNumber)
+{
+  unsigned char superblock[BLOCKSIZE];
+  unsigned char block[BLOCKSIZE];
+
+  if (blockNumber == 0 || !valid_block_pointer(blockNumber) ||
+      load_superblock(superblock) < 0 ||
+      readBlock(mountedDisk, blockNumber, block) < 0 ||
+      block[1] != MAGIC_NUMBER ||
+      block[0] == 4)
+      return -1;
+
+  memset(block, 0, BLOCKSIZE);
+  block[0] = 4;
+  block[1] = MAGIC_NUMBER;
+  block[2] = superblock[7];
+  if (writeBlock(mountedDisk, blockNumber, block) < 0)
+      return -1;
+
+  superblock[7] = blockNumber;
+  return writeBlock(mountedDisk, 0, superblock);
+}
+
 int tfs_mkfs(char *filename, int nBytes)
 {
     int disk;
