@@ -97,6 +97,27 @@ static int allocate_block(unsigned char *allocated)
   return 0;
 }
 
+static int make_name_field(const char *name,
+                         unsigned char field[11])
+{
+  size_t length;
+
+  if (name == NULL)
+      return -1;
+
+  length = strnlen(name, 11);
+  if (length == 0 || length > 10)
+      return -1;
+
+  memset(field, 0, 11);
+  for (size_t i = 0; i < length; i++) {
+      if (!isalnum((unsigned char)name[i]))
+          return -1;
+  }
+  memcpy(field, name, length);
+  return 0;
+}
+
 int tfs_mkfs(char *filename, int nBytes)
 {
     int disk;
