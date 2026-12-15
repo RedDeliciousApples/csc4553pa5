@@ -118,6 +118,34 @@ static int make_name_field(const char *name,
   return 0;
 }
 
+static int find_inode(const unsigned char name[11],
+                    unsigned char *inodeNumber, unsigned char *inode)
+{
+  unsigned char superblock[BLOCKSIZE];
+  unsigned char current;
+  int visited = 0;
+
+  if (load_superblock(superblock) < 0)
+      return -1;
+
+  current = superblock[6];
+  while (current != 0) {
+      if (visited >= mountedBlockCount ||
+          read_inode(current, inode) < 0)
+          return -1;
+
+      if (memcmp(&inode[4], name, 11) == 0) {
+          *inodeNumber = current;
+          return 1;
+      }
+
+      current = inode[2];
+      visited++;
+  }
+
+  return 0;
+}
+
 int tfs_mkfs(char *filename, int nBytes)
 {
     int disk;
