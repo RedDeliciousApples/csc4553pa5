@@ -72,6 +72,31 @@ static int validate_mounted_image(void)
     return 0;
 }
 
+static int allocate_block(unsigned char *allocated)
+{
+  unsigned char superblock[BLOCKSIZE];
+  unsigned char block[BLOCKSIZE];
+  unsigned char blockNumber;
+
+  if (load_superblock(superblock) < 0)
+      return -1;
+
+  blockNumber = superblock[7];
+  if (blockNumber == 0 || !valid_block_pointer(blockNumber) ||
+      readBlock(mountedDisk, blockNumber, block) < 0 ||
+      block[0] != 4 ||
+      block[1] != MAGIC_NUMBER ||
+      !valid_block_pointer(block[2]))
+      return -1;
+
+  superblock[7] = block[2];
+  if (writeBlock(mountedDisk, 0, superblock) < 0)
+      return -1;
+
+  *allocated = blockNumber;
+  return 0;
+}
+
 int tfs_mkfs(char *filename, int nBytes)
 {
     int disk;
