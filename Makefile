@@ -8,14 +8,19 @@ LIBRARY = libtinyfs.a
 
 .PHONY: all clean
 
-all: $(LIBRARY)
+all: $(LIBRARY) demo
 
 $(LIBRARY): $(OBJECTS)
 	$(AR) $(ARFLAGS) $@ $^
 
+demo: demo.o $(OBJECTS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+demo.o: demo.c tinyFS.h tinyFS_errno.h libDisk.h
+
 libDisk.o: libDisk.c libDisk.h
 
-tinyFS.o: tinyFS.c tinyFS.h libDisk.h
+tinyFS.o: tinyFS.c tinyFS.h tinyFS_errno.h libDisk.h
 
 clean:
-	rm -f $(OBJECTS) $(LIBRARY)
+	rm -f $(OBJECTS) demo.o $(LIBRARY) demo
