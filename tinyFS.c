@@ -485,32 +485,52 @@ int tfs_deleteFile(fileDescriptor FD)
  }
  
 
-int tfs_readByte(fileDescriptor FD, char *buffer){
-    if (mountedDisk < 0)
+int tfs_readByte(fileDescriptor FD, char *buffer)
+{
+    unsigned char inode[BLOCKSIZE];
+    unsigned char blockNumber;
+    int position;
+    int blockIndex;
+    int dataOffset;
+
+    if (mountedDisk < 0 || FD < 0 || FD >= 256 ||
+        !fileTable[FD].inUse || buffer == NULL ||
+        read_inode((unsigned char)fileTable[FD].inodeBlock, inode) < 0)
         return -1;
 
-    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
+    position = filePointer[FD];
+    if (position < 0 || (unsigned int)position >= get_u16(inode, 15))
         return -1;
 
-    int blockNum = filePointer[FD] / BLOCKSIZE;
-    int offset = filePointer[FD] % BLOCKSIZE;
-    char block[BLOCKSIZE];
-    if (readBlock(mountedDisk, blockNum, block) < 0)
-        return -1;
+    blockIndex = position / (BLOCKSIZE - 4);
+    dataOffset = position % (BLOCKSIZE - 4);
+    blockNumber = inode[17];
 
-    *buffer = block[offset];
-    filePointer[FD]++;
-    return 0;
+    for (int i = 0; i <= blockIndex; i++) {
+        unsigned char block[BLOCKSIZE];
+
+        if (blockNumber == 0 || !valid_block_pointer(blockNumber) ||
+            readBlock(mountedDisk, blockNumber, block) < 0 ||
+            block[0] != 3 || block[1] != MAGIC_NUMBER ||
+            !valid_block_pointer(block[2]))
+            return -1;
+
+        if (i == blockIndex) {
+            *buffer = (char)block[4 + dataOffset];
+            filePointer[FD]++;
+            return 0;
+        }
+
+        blockNumber = block[2];
+    }
+
+    return -1;
 }
 
-int tfs_seek(fileDescriptor FD, int offset){
-    if (mountedDisk < 0)
-        return -1;
-
-    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
-        return -1;
-
-    if (offset < 0)
+int tfs_seek(fileDescriptor FD, int offset)
+{
+    if (mountedDisk < 0 || FD < 0 || FD >= 256 ||
+        !fileTable[FD].inUse || offset < 0)
         return -1;
 
     filePointer[FD] = offset;
