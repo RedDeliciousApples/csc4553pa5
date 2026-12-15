@@ -426,21 +426,64 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size)
      return 0;
  }
 
-int tfs_deleteFile(fileDescriptor FD){
-    if (mountedDisk < 0)
-        return -1;
+int tfs_deleteFile(fileDescriptor FD)
+{
+  unsigned char superblock[BLOCKSIZE];
+  unsigned char inode[BLOCKSIZE];
+  unsigned char inodeNumber;
+  unsigned char current;
+  unsigned char previous = 0;
+  int visited = 0;
 
-    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
-        return -1;
+  if (mountedDisk < 0 || FD < 0 || FD >= 256 ||
+      !fileTable[FD].inUse ||
+      read_inode((unsigned char)fileTable[FD].inodeBlock, inode) < 0 ||
+      load_superblock(superblock) < 0)
+      return -1;
 
-    // Mark the file as not in use
-    fileTable[FD].inUse = 0;
-    memset(fileTable[FD].name, 0, 11);
-    filePointer[FD] = 0;
+  inodeNumber = (unsigned char)fileTable[FD].inodeBlock;
+  current = superblock[6];
+  while (current != 0 && current != inodeNumber) {
+      unsigned char previousInode[BLOCKSIZE];
 
-    //TODO: mark block as free, after implementing that
-    return 0;
-}
+      if (visited >= mountedBlockCount ||
+          read_inode(current, previousInode) < 0)
+          return -1;
+      previous = current;
+      current = previousInode[2];
+      visited++;
+  }
+  if (current == 0)
+         return -1;
+ 
+  if (previous == 0) {
+      superblock[6] = inode[2];
+      if (writeBlock(mountedDisk, 0, superblock) < 0)
+          return -1;
+  } else {
+      unsigned char previousInode[BLOCKSIZE];
+
+      if (read_inode(previous, previousInode) < 0)
+          return -1;
+      previousInode[2] = inode[2];
+      if (writeBlock(mountedDisk, previous, previousInode) < 0)
+          return -1;
+  }
+
+  if (free_chain(inode[17], 3) < 0 ||
+      release_block(inodeNumber) < 0)
+         return -1;
+ 
+  for (int i = 0; i < 256; i++) {
+      if (fileTable[i].inUse && fileTable[i].inodeBlock == inodeNumber) {
+          memset(&fileTable[i], 0, sizeof(fileTable[i]));
+          filePointer[i] = 0;
+      }
+  }
+ 
+     return 0;
+ }
+ 
 
 int tfs_readByte(fileDescriptor FD, char *buffer){
     if (mountedDisk < 0)
