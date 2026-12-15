@@ -187,6 +187,32 @@ static int release_block(unsigned char blockNumber)
   return writeBlock(mountedDisk, 0, superblock);
 }
 
+static int free_chain(unsigned char firstBlock, unsigned char type)
+{
+  unsigned char current = firstBlock;
+  int released = 0;
+
+  while (current != 0) {
+      unsigned char block[BLOCKSIZE];
+      unsigned char next;
+
+      if (!valid_block_pointer(current) || released >= mountedBlockCount ||
+          readBlock(mountedDisk, current, block) < 0 ||
+          block[0] != type ||
+          block[1] != MAGIC_NUMBER ||
+          !valid_block_pointer(block[2]))
+          return -1;
+
+      next = block[2];
+      if (release_block(current) < 0)
+          return -1;
+      current = next;
+      released++;
+  }
+
+  return 0;
+}
+
 int tfs_mkfs(char *filename, int nBytes)
 {
     int disk;
@@ -270,7 +296,8 @@ int tfs_mount(char *diskname)
         mountedBlockCount = 0;
          return -1;
      }
-    }
+    return 0;
+}
  
 
 
