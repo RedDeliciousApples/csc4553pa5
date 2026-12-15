@@ -31,6 +31,17 @@ static unsigned int get_u16(const unsigned char *block, int offset)
            ((unsigned int)block[offset + 1] << 8);
 }
 
+
+static int count_free_blocks(int *count)
+{
+    unsigned char superblock[BLOCKSIZE];
+
+    if (load_superblock(superblock) < 0)
+        return -1;
+
+    return count_typed_chain(superblock[7], 4, count);
+}
+
 static int valid_block_pointer(unsigned char blockNumber)
 {
     return blockNumber == 0 || blockNumber < mountedBlockCount;
