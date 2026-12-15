@@ -3,6 +3,7 @@
 #include "tinyFS.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <string.h>
@@ -484,6 +485,61 @@ int tfs_deleteFile(fileDescriptor FD)
      return 0;
  }
  
+int tfs_rename(fileDescriptor FD, char* newName)
+{
+    unsigned char existingInodeNumber;
+    unsigned char inode[BLOCKSIZE];
+    unsigned char nameField[11];
+    unsigned char existingInode[BLOCKSIZE];
+    int result;
+
+    if (mountedDisk < 0 || FD < 0 || FD >= 256 ||
+        !fileTable[FD].inUse || make_name_field(newName, nameField) < 0 ||
+        read_inode((unsigned char)fileTable[FD].inodeBlock, inode) < 0)
+        return -1;
+
+    result = find_inode(nameField, &existingInodeNumber, existingInode);
+    if (result < 0 ||
+        (result == 1 &&
+         existingInodeNumber != (unsigned char)fileTable[FD].inodeBlock))
+        return -1;
+
+    memcpy(&inode[4], nameField, 11);
+    if (writeBlock(mountedDisk, fileTable[FD].inodeBlock, inode) < 0)
+        return -1;
+
+    for (int i = 0; i < 256; i++) {
+        if (fileTable[i].inUse &&
+            fileTable[i].inodeBlock == fileTable[FD].inodeBlock)
+            memcpy(fileTable[i].name, nameField, 11);
+    }
+    return 0;
+}
+
+int tfs_readdir(void)
+{
+    unsigned char superblock[BLOCKSIZE];
+    unsigned char current;
+    unsigned char inode[BLOCKSIZE];
+    int visited = 0;
+
+    if (mountedDisk < 0 || load_superblock(superblock) < 0)
+        return -1;
+
+    current = superblock[6];
+    while (current != 0) {
+        if (visited >= mountedBlockCount || read_inode(current, inode) < 0)
+            return -1;
+
+        if (printf("%.*s\n", 10, (const char *)&inode[4]) < 0)
+            return -1;
+
+        current = inode[2];
+        visited++;
+    }
+
+    return ferror(stdout) ? -1 : 0;
+}
 
 int tfs_readByte(fileDescriptor FD, char *buffer)
 {
