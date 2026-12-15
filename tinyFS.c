@@ -8,6 +8,7 @@
 int mountedDisk = -1;
 FileTableEntry fileTable[256] = {0};
 int filePointer[256] = {0};
+static int mountedBlockCount;
 
 //adds 16 bits to block at offset
 static void put_u16(unsigned char *block, int offset, unsigned int value)
@@ -20,6 +21,11 @@ static unsigned int get_u16(const unsigned char *block, int offset)
 {
     return (unsigned int)block[offset] |
            ((unsigned int)block[offset + 1] << 8);
+}
+
+static int valid_block_pointer(unsigned char blockNumber)
+{
+    return blockNumber == 0 || blockNumber < mountedBlockCount;
 }
 
 int tfs_mkfs(char *filename, int nBytes)
@@ -85,16 +91,6 @@ int tfs_mount(char *diskname){
     return 0;
 }
 
-int tfs_unmount(void){
-    //unmount the currently mounted disk
-    extern int mountedDisk;
-    if (mountedDisk < 0)
-        return -1;
-    if (closeDisk(mountedDisk) < 0)
-        return -1;
-    mountedDisk = -1;
-    return 0;
-}
 
 fileDescriptor tfs_openFile(char *name){
     if (mountedDisk < 0)
@@ -199,3 +195,15 @@ int tfs_seek(fileDescriptor FD, int offset){
     filePointer[FD] = offset;
     return 0;
 }
+
+int tfs_unmount(void)
+{
+    if (mountedDisk < 0 || closeDisk(mountedDisk) < 0)
+         return -1;
+
+     mountedDisk = -1;
+    mountedBlockCount = 0;
+    memset(fileTable, 0, sizeof(fileTable));
+    memset(filePointer, 0, sizeof(filePointer));
+     return 0;
+ }
