@@ -1,31 +1,60 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "tinyFS.h"
-//need block struct somehwere
-int mountedDisk = -1; //tracks currently mounted disk
-FileTableEntry fileTable[MAX_OPEN_FILES] = {0};
-int filePointer[MAX_OPEN_FILES] = {0};
-int tfs_mkfs(char *filename, int nBytes){
-    int disk = openDisk(filename, nBytes);
 
-    if (disk < 0)
-        return -1; 
+#include <stdint.h>
+#include <string.h>
 
+int mountedDisk = -1;
+FileTableEntry fileTable[256] = {0};
+int filePointer[256] = {0};
 
-    //init to 0x00 for all blocks then set magic number
-    for (int i = 0; i < nBytes / BLOCKSIZE; i++) {
-        char block[BLOCKSIZE];
+//adds 16 bits to block at offset
+static void put_u16(unsigned char *block, int offset, unsigned int value)
+{
+    block[offset] = (unsigned char)(value & 0xff);
+    block[offset + 1] = (unsigned char)((value >> 8) & 0xff);
+}
 
-        memset(block, 0x00, BLOCKSIZE);
-        block[1] = MAGIC_NUMBER;
+int tfs_mkfs(char *filename, int nBytes)
+{
+    int disk;
+    int blockCount;
 
-        if (writeBlock(disk, i, block) < 0)
-            return -1;
-    }
-
-    //close disk
-    if (closeDisk(disk) < 0)
+    if (filename == NULL || nBytes < BLOCKSIZE)
         return -1;
 
-    return 0;
+    blockCount = nBytes / BLOCKSIZE;
+    if (blockCount < 1 || blockCount > 256)
+        return -1;
+
+    disk = openDisk(filename, nBytes);
+    if (disk < 0)
+        return -1;
+
+    for (int i = 0; i < blockCount; i++) {
+        unsigned char block[BLOCKSIZE] = {0};
+
+        block[0] = (unsigned char)(i == 0 ? 1 : 4);
+        block[1] = MAGIC_NUMBER;
+
+        if (i == 0) {
+            put_u16(block, 4, (unsigned int)blockCount);
+            block[6] = 0;
+            block[7] =
+                (unsigned char)(blockCount > 1 ? 1 : 0);
+        } else {
+            block[2] =
+                (unsigned char)(i + 1 < blockCount ? i + 1 : 0);
+        }
+
+        if (writeBlock(disk, i, block) < 0) {
+            closeDisk(disk);
+            return -1;
+        }
+    }
+
+    return closeDisk(disk) < 0 ? -1 : 0;
 }
 
 int tfs_mount(char *diskname){
@@ -49,6 +78,7 @@ int tfs_mount(char *diskname){
     mountedDisk = disk; // set the global mounted disk variable
     return 0;
 }
+
 int tfs_unmount(void){
     //unmount the currently mounted disk
     extern int mountedDisk;
@@ -67,11 +97,11 @@ fileDescriptor tfs_openFile(char *name){
     //create table entry for the file
     fileDescriptor fd = -1;
     //find an available slot in the file descriptor table
-    for (int i = 0; i < MAX_OPEN_FILES; i++) {
+    for (int i = 0; i < 256; i++) {
         if (fileTable[i].inUse == 0) {
             fd = i;
             fileTable[i].inUse = 1;
-            strncpy(fileTable[i].name, name, MAX_FILENAME_LENGTH);
+            strncpy(fileTable[i].name, name, 11);
             break;
         }
     }
@@ -82,11 +112,11 @@ int tfs_closeFile(fileDescriptor FD){
     if (mountedDisk < 0)
         return -1;
 
-    if (FD < 0 || FD >= MAX_OPEN_FILES || fileTable[FD].inUse == 0)
+    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
         return -1;
 
     fileTable[FD].inUse = 0;
-    memset(fileTable[FD].name, 0, MAX_FILENAME_LENGTH);
+    memset(fileTable[FD].name, 0, 11);
     filePointer[FD] = 0;
     return 0;
 }
@@ -95,10 +125,8 @@ int tfs_writeFile(fileDescriptor FD,char *buffer, int size){
     if (mountedDisk < 0)
         return -1;
 
-    if (FD < 0 || FD >= MAX_OPEN_FILES || fileTable[FD].inUse == 0)
+    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
         return -1;
-
-    /*Writes buffer ‘buffer’ of size ‘size’, which represents an entire file’s content, to the file system. Previous content (if any) will be completely lost. Sets the file pointer to 0 (the start of file) when done. */
 
     //calculate the number of blocks needed to store the file
     int numBlocks = (size + BLOCKSIZE - 1) / BLOCKSIZE;
@@ -122,12 +150,12 @@ int tfs_deleteFile(fileDescriptor FD){
     if (mountedDisk < 0)
         return -1;
 
-    if (FD < 0 || FD >= MAX_OPEN_FILES || fileTable[FD].inUse == 0)
+    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
         return -1;
 
     // Mark the file as not in use
     fileTable[FD].inUse = 0;
-    memset(fileTable[FD].name, 0, MAX_FILENAME_LENGTH);
+    memset(fileTable[FD].name, 0, 11);
     filePointer[FD] = 0;
 
     //TODO: mark block as free, after implementing that
@@ -138,7 +166,7 @@ int tfs_readByte(fileDescriptor FD, char *buffer){
     if (mountedDisk < 0)
         return -1;
 
-    if (FD < 0 || FD >= MAX_OPEN_FILES || fileTable[FD].inUse == 0)
+    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
         return -1;
 
     int blockNum = filePointer[FD] / BLOCKSIZE;
@@ -151,12 +179,12 @@ int tfs_readByte(fileDescriptor FD, char *buffer){
     filePointer[FD]++;
     return 0;
 }
-//move the file pointer to the specified offset within the file (absolute positioning)
+
 int tfs_seek(fileDescriptor FD, int offset){
     if (mountedDisk < 0)
         return -1;
 
-    if (FD < 0 || FD >= MAX_OPEN_FILES || fileTable[FD].inUse == 0)
+    if (FD < 0 || FD >= 256 || fileTable[FD].inUse == 0)
         return -1;
 
     if (offset < 0)
