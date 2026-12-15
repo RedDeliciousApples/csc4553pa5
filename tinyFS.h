@@ -1,18 +1,19 @@
-#include "libDisk.h"
 #ifndef TINYFS_H
 #define TINYFS_H
-static const int MAGIC_NUMBER = 0x44; //on the second byte of every block
-#define MAX_OPEN_FILES 256
-#define MAX_FILENAME_LENGTH 128
+
+#include "libDisk.h"
+
+#define MAGIC_NUMBER 0x44
 
 typedef struct {
     int inUse;
-    char name[MAX_FILENAME_LENGTH];
+    int inodeBlock;
+    char name[11];
 } FileTableEntry;
 
-extern FileTableEntry fileTable[MAX_OPEN_FILES];
+extern FileTableEntry fileTable[256];
 extern int mountedDisk; // tracks the currently mounted disk
-extern int filePointer[MAX_OPEN_FILES]; // tracks the current file pointer for each open file
+extern int filePointer[256]; // tracks the current file pointer for each open file
 /* use as a special type to keep track of files */ 	 
 typedef int fileDescriptor; 
 /* Makes a blank TinyFS file system of size nBytes on the unix file specified by ‘filename’. This function should use the emulated disk library to open the specified unix file, and upon success, format the file to be a mountable disk. This includes initializing all data to 0x00, setting magic numbers, initializing and writing the superblock and free blocks. Must return a specified success/error code. */ 
