@@ -16,6 +16,12 @@ static void put_u16(unsigned char *block, int offset, unsigned int value)
     block[offset + 1] = (unsigned char)((value >> 8) & 0xff);
 }
 
+static unsigned int get_u16(const unsigned char *block, int offset)
+{
+    return (unsigned int)block[offset] |
+           ((unsigned int)block[offset + 1] << 8);
+}
+
 int tfs_mkfs(char *filename, int nBytes)
 {
     int disk;
