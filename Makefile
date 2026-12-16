@@ -1,6 +1,7 @@
 CC ?= cc
 AR ?= ar
 CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic
+LDLIBS += -lcrypto
 ARFLAGS = rcs
 
 OBJECTS = libDisk.o tinyFS.o
@@ -14,7 +15,7 @@ $(LIBRARY): $(OBJECTS)
 	$(AR) $(ARFLAGS) $@ $^
 
 demo: demo.o $(OBJECTS)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 demo.o: demo.c tinyFS.h tinyFS_errno.h libDisk.h
 
