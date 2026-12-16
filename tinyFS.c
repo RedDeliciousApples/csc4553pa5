@@ -9,6 +9,11 @@
 #include <string.h>
 #include <openssl/evp.h>
 
+#define TFS_HEADER_BLOCKS 1
+#define TFS_MAX_BLOCK_COUNT 256
+#define TFS_HEADER_FORMAT_MARKER 1
+#define TFS_HEADER_VERSION 1
+
 int mountedDisk = -1;
 FileTableEntry fileTable[256] = {0};
 int filePointer[256] = {0};
@@ -86,7 +91,8 @@ static int read_fs_block(int disk, int blockNumber,
 {
     unsigned char ciphertext[BLOCKSIZE];
 
-    if (readBlock(disk, blockNumber, ciphertext) < 0)
+    if (blockNumber < 0 || blockNumber >= TFS_MAX_BLOCK_COUNT ||
+        readBlock(disk, blockNumber + TFS_HEADER_BLOCKS, ciphertext) < 0)
         return TFS_ERR_IO;
     return crypt_fs_block(0, blockNumber, ciphertext, block);
 }
@@ -96,9 +102,25 @@ static int write_fs_block(int disk, int blockNumber,
 {
     unsigned char ciphertext[BLOCKSIZE];
 
+    if (blockNumber < 0 || blockNumber >= TFS_MAX_BLOCK_COUNT)
+        return TFS_ERR_IO;
     if (crypt_fs_block(1, blockNumber, block, ciphertext) < 0)
         return TFS_ERR_IO;
-    if (writeBlock(disk, blockNumber, ciphertext) < 0)
+    if (writeBlock(disk, blockNumber + TFS_HEADER_BLOCKS, ciphertext) < 0)
+        return TFS_ERR_IO;
+    return 0;
+}
+
+static int read_fs_header(int disk, unsigned char header[BLOCKSIZE])
+{
+    if (readBlock(disk, 0, header) < 0)
+        return TFS_ERR_IO;
+    return 0;
+}
+
+static int write_fs_header(int disk, unsigned char header[BLOCKSIZE])
+{
+    if (writeBlock(disk, 0, header) < 0)
         return TFS_ERR_IO;
     return 0;
 }
@@ -316,18 +338,28 @@ static int free_chain(unsigned char firstBlock, unsigned char type)
 int tfs_mkfs(char *filename, int nBytes)
 {
     int disk;
+    int diskBlockCount;
     int blockCount;
 
-    if (filename == NULL || nBytes < BLOCKSIZE)
+    if (filename == NULL || nBytes < (TFS_HEADER_BLOCKS + 1) * BLOCKSIZE)
         return TFS_ERR_INVALID_ARGUMENT;
 
-    blockCount = nBytes / BLOCKSIZE;
-    if (blockCount < 1 || blockCount > 256)
+    diskBlockCount = nBytes / BLOCKSIZE;
+    blockCount = diskBlockCount - TFS_HEADER_BLOCKS;
+    if (blockCount < 1 || blockCount > TFS_MAX_BLOCK_COUNT)
         return TFS_ERR_FILE_TOO_LARGE;
 
     disk = openDisk(filename, nBytes);
     if (disk < 0)
         return TFS_ERR_IO;
+
+    unsigned char header[BLOCKSIZE] = {0};
+    header[0] = TFS_HEADER_FORMAT_MARKER;
+    header[1] = TFS_HEADER_VERSION;
+    if (write_fs_header(disk, header) < 0) {
+        closeDisk(disk);
+        return TFS_ERR_IO;
+    }
 
     for (int i = 0; i < blockCount; i++) {
         unsigned char block[BLOCKSIZE] = {0};
@@ -357,8 +389,10 @@ int tfs_mkfs(char *filename, int nBytes)
 int tfs_mount(char *diskname)
 {
     int disk;
+    int diskBlockCount;
     int blockCount;
     struct stat diskInfo;
+    unsigned char header[BLOCKSIZE];
     unsigned char superblock[BLOCKSIZE];
     int status;
 
@@ -376,8 +410,17 @@ int tfs_mount(char *diskname)
         return TFS_ERR_IO;
     }
     if (diskInfo.st_size % BLOCKSIZE != 0 ||
-        diskInfo.st_size / BLOCKSIZE > 256 ||
-        diskInfo.st_size / BLOCKSIZE < 1) {
+        diskInfo.st_size / BLOCKSIZE > TFS_MAX_BLOCK_COUNT + TFS_HEADER_BLOCKS ||
+        diskInfo.st_size / BLOCKSIZE < TFS_HEADER_BLOCKS + 1) {
+        closeDisk(disk);
+        return TFS_ERR_CORRUPT;
+    }
+    if (read_fs_header(disk, header) < 0) {
+        closeDisk(disk);
+        return TFS_ERR_IO;
+    }
+    if (header[0] != TFS_HEADER_FORMAT_MARKER ||
+        header[1] != TFS_HEADER_VERSION) {
         closeDisk(disk);
         return TFS_ERR_CORRUPT;
     }
@@ -389,8 +432,8 @@ int tfs_mount(char *diskname)
         closeDisk(disk);
         return TFS_ERR_CORRUPT;
     }
-
-    blockCount = (int)(diskInfo.st_size / BLOCKSIZE);
+    diskBlockCount = (int)(diskInfo.st_size / BLOCKSIZE);
+    blockCount = diskBlockCount - TFS_HEADER_BLOCKS;
     if (get_u16(superblock, 4) != (unsigned int)blockCount ||
         superblock[6] >= blockCount || superblock[7] >= blockCount) {
         closeDisk(disk);
