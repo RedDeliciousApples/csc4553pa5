@@ -42,13 +42,28 @@ static const unsigned char encryptionKey[32] = {
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
 };
-//scratch buffer
-unsigned char result[BLOCKSIZE + EVP_MAX_BLOCK_LENGTH];
 
+static int derive_key_from_password_and_header_salt(
+    const char *password,
+    unsigned char key[32],
+    const unsigned char headerSalt[16])
+{
+    if (password == NULL || key == NULL || headerSalt == NULL)
+        return TFS_ERR_INVALID_ARGUMENT;
+
+    if (PKCS5_PBKDF2_HMAC(password, -1, headerSalt, 16,
+                          100000, EVP_sha256(),
+                          32, key) != 1)
+        return TFS_ERR_IO;
+
+    return 0;
+}
 static int crypt_fs_block(int encrypt, int blockNumber,
                           const unsigned char input[BLOCKSIZE],
                           unsigned char output[BLOCKSIZE])
 {
+    //scratch buffer
+    unsigned char result[BLOCKSIZE + EVP_MAX_BLOCK_LENGTH];
     unsigned char tweak[16] = {0};
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     uint64_t sector = (uint64_t)(unsigned int)blockNumber;
