@@ -7,17 +7,22 @@
 #include <stdint.h>
 #include <sys/stat.h>
 #include <string.h>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/rand.h>
 
 #define TFS_HEADER_BLOCKS 1
 #define TFS_MAX_BLOCK_COUNT 256
 #define TFS_HEADER_FORMAT_MARKER 1
-#define TFS_HEADER_VERSION 1
+#define TFS_HEADER_VERSION 3
+#define TFS_PASSWORD_MARKER_OFFSET 8
 
 int mountedDisk = -1;
 FileTableEntry fileTable[256] = {0};
 int filePointer[256] = {0};
 static int mountedBlockCount;
+static unsigned char mountedEncryptionKey[32];
+static const unsigned char passwordMarker[16] = "TFS-KDF2-KEY-OK!";
 
 static int load_superblock(unsigned char *superblock);
 static int read_inode(unsigned char blockNumber, unsigned char *inode);
@@ -38,17 +43,13 @@ static unsigned int get_u16(const unsigned char *block, int offset)
            ((unsigned int)block[offset + 1] << 8);
 }
 
-static const unsigned char encryptionKey[32] = {
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
-};
-
 static int derive_key_from_password_and_header_salt(
     const char *password,
     unsigned char key[32],
     const unsigned char headerSalt[16])
 {
-    if (password == NULL || key == NULL || headerSalt == NULL)
+    if (password == NULL || password[0] == '\0' ||
+        key == NULL || headerSalt == NULL)
         return TFS_ERR_INVALID_ARGUMENT;
 
     if (PKCS5_PBKDF2_HMAC(password, -1, headerSalt, 16,
@@ -60,7 +61,8 @@ static int derive_key_from_password_and_header_salt(
 }
 static int crypt_fs_block(int encrypt, int blockNumber,
                           const unsigned char input[BLOCKSIZE],
-                          unsigned char output[BLOCKSIZE])
+                          unsigned char output[BLOCKSIZE],
+                          const unsigned char key[32])
 {
     //scratch buffer
     unsigned char result[BLOCKSIZE + EVP_MAX_BLOCK_LENGTH];
@@ -79,14 +81,14 @@ static int crypt_fs_block(int encrypt, int blockNumber,
 
     if (encrypt) {
         ok = EVP_EncryptInit_ex(ctx, EVP_aes_128_xts(), NULL,
-                                encryptionKey, tweak);
+                                key, tweak);
         if (ok == 1)
             ok = EVP_EncryptUpdate(ctx, result, &written, input, BLOCKSIZE);
         if (ok == 1)
             ok = EVP_EncryptFinal_ex(ctx, result + written, &final);
     } else {
         ok = EVP_DecryptInit_ex(ctx, EVP_aes_128_xts(), NULL,
-                                encryptionKey, tweak);
+                                key, tweak);
         if (ok == 1)
             ok = EVP_DecryptUpdate(ctx, result, &written, input, BLOCKSIZE);
         if (ok == 1)
@@ -102,24 +104,26 @@ static int crypt_fs_block(int encrypt, int blockNumber,
 }
 
 static int read_fs_block(int disk, int blockNumber,
-                         unsigned char block[BLOCKSIZE])
+                         unsigned char block[BLOCKSIZE],
+                         const unsigned char key[32])
 {
     unsigned char ciphertext[BLOCKSIZE];
 
     if (blockNumber < 0 || blockNumber >= TFS_MAX_BLOCK_COUNT ||
         readBlock(disk, blockNumber + TFS_HEADER_BLOCKS, ciphertext) < 0)
         return TFS_ERR_IO;
-    return crypt_fs_block(0, blockNumber, ciphertext, block);
+    return crypt_fs_block(0, blockNumber, ciphertext, block, key);
 }
 
 static int write_fs_block(int disk, int blockNumber,
-                          const unsigned char block[BLOCKSIZE])
+                          const unsigned char block[BLOCKSIZE],
+                          const unsigned char key[32])
 {
     unsigned char ciphertext[BLOCKSIZE];
 
     if (blockNumber < 0 || blockNumber >= TFS_MAX_BLOCK_COUNT)
         return TFS_ERR_IO;
-    if (crypt_fs_block(1, blockNumber, block, ciphertext) < 0)
+    if (crypt_fs_block(1, blockNumber, block, ciphertext, key) < 0)
         return TFS_ERR_IO;
     if (writeBlock(disk, blockNumber + TFS_HEADER_BLOCKS, ciphertext) < 0)
         return TFS_ERR_IO;
@@ -196,7 +200,7 @@ static int validate_mounted_image(void)
     for (int i = 1; i < mountedBlockCount; i++) {
         unsigned char block[BLOCKSIZE];
 
-        if (read_fs_block(mountedDisk, i, block) < 0)
+        if (read_fs_block(mountedDisk, i, block, mountedEncryptionKey) < 0)
             return TFS_ERR_IO;
         if (block[1] != MAGIC_NUMBER ||
             (block[0] != 2 && block[0] != 3 && block[0] != 4) ||
@@ -226,14 +230,14 @@ static int allocate_block(unsigned char *allocated)
       return TFS_ERR_NO_SPACE;
   if (!valid_block_pointer(blockNumber))
       return TFS_ERR_CORRUPT;
-  if (read_fs_block(mountedDisk, blockNumber, block) < 0)
+  if (read_fs_block(mountedDisk, blockNumber, block, mountedEncryptionKey) < 0)
       return TFS_ERR_IO;
   if (block[0] != 4 || block[1] != MAGIC_NUMBER ||
       !valid_block_pointer(block[2]))
       return TFS_ERR_CORRUPT;
 
   superblock[7] = block[2];
-  if (write_fs_block(mountedDisk, 0, superblock) < 0)
+  if (write_fs_block(mountedDisk, 0, superblock, mountedEncryptionKey) < 0)
       return TFS_ERR_IO;
 
   *allocated = blockNumber;
@@ -304,7 +308,7 @@ static int release_block(unsigned char blockNumber)
   status = load_superblock(superblock);
   if (status < 0)
       return status;
-  if (read_fs_block(mountedDisk, blockNumber, block) < 0)
+  if (read_fs_block(mountedDisk, blockNumber, block, mountedEncryptionKey) < 0)
       return TFS_ERR_IO;
   if (block[1] != MAGIC_NUMBER || block[0] == 4)
       return TFS_ERR_CORRUPT;
@@ -313,11 +317,11 @@ static int release_block(unsigned char blockNumber)
   block[0] = 4;
   block[1] = MAGIC_NUMBER;
   block[2] = superblock[7];
-  if (write_fs_block(mountedDisk, blockNumber, block) < 0)
+  if (write_fs_block(mountedDisk, blockNumber, block, mountedEncryptionKey) < 0)
       return TFS_ERR_IO;
 
   superblock[7] = blockNumber;
-  return write_fs_block(mountedDisk, 0, superblock) < 0
+  return write_fs_block(mountedDisk, 0, superblock, mountedEncryptionKey) < 0
       ? TFS_ERR_IO
       : 0;
 }
@@ -333,7 +337,7 @@ static int free_chain(unsigned char firstBlock, unsigned char type)
 
       if (!valid_block_pointer(current) || released >= mountedBlockCount)
           return TFS_ERR_CORRUPT;
-      if (read_fs_block(mountedDisk, current, block) < 0)
+      if (read_fs_block(mountedDisk, current, block, mountedEncryptionKey) < 0)
           return TFS_ERR_IO;
       if (block[0] != type || block[1] != MAGIC_NUMBER ||
           !valid_block_pointer(block[2]))
@@ -350,13 +354,17 @@ static int free_chain(unsigned char firstBlock, unsigned char type)
   return 0;
 }
 
-int tfs_mkfs(char *filename, int nBytes)
+int tfs_mkfs(char *filename, int nBytes, const char *password)
 {
     int disk;
     int diskBlockCount;
     int blockCount;
+    int status;
+    unsigned char header[BLOCKSIZE] = {0};
+    unsigned char key[32];
 
-    if (filename == NULL || nBytes < (TFS_HEADER_BLOCKS + 1) * BLOCKSIZE)
+    if (filename == NULL || password == NULL || password[0] == '\0' ||
+        nBytes < (TFS_HEADER_BLOCKS + 1) * BLOCKSIZE)
         return TFS_ERR_INVALID_ARGUMENT;
 
     diskBlockCount = nBytes / BLOCKSIZE;
@@ -364,15 +372,24 @@ int tfs_mkfs(char *filename, int nBytes)
     if (blockCount < 1 || blockCount > TFS_MAX_BLOCK_COUNT)
         return TFS_ERR_FILE_TOO_LARGE;
 
-    disk = openDisk(filename, nBytes);
-    if (disk < 0)
-        return TFS_ERR_IO;
-
-    unsigned char header[BLOCKSIZE] = {0};
     header[0] = TFS_HEADER_FORMAT_MARKER;
     header[1] = TFS_HEADER_VERSION;
+    if (RAND_bytes(&header[2], 16) != 1)
+        return TFS_ERR_IO;
+
+    status = derive_key_from_password_and_header_salt(password, key, &header[2]);
+    if (status < 0)
+        return status;
+
+    disk = openDisk(filename, nBytes);
+    if (disk < 0) {
+        OPENSSL_cleanse(key, sizeof(key));
+        return TFS_ERR_IO;
+    }
+
     if (write_fs_header(disk, header) < 0) {
         closeDisk(disk);
+        OPENSSL_cleanse(key, sizeof(key));
         return TFS_ERR_IO;
     }
 
@@ -387,21 +404,26 @@ int tfs_mkfs(char *filename, int nBytes)
             block[6] = 0;
             block[7] =
                 (unsigned char)(blockCount > 1 ? 1 : 0);
+            memcpy(block + TFS_PASSWORD_MARKER_OFFSET,
+                   passwordMarker, sizeof(passwordMarker));
         } else {
             block[2] =
                 (unsigned char)(i + 1 < blockCount ? i + 1 : 0);
         }
 
-        if (write_fs_block(disk, i, block) < 0) {
+        if (write_fs_block(disk, i, block, key) < 0) {
             closeDisk(disk);
+            OPENSSL_cleanse(key, sizeof(key));
             return TFS_ERR_IO;
         }
     }
 
-    return closeDisk(disk) < 0 ? TFS_ERR_IO : 0;
+    status = closeDisk(disk);
+    OPENSSL_cleanse(key, sizeof(key));
+    return status < 0 ? TFS_ERR_IO : 0;
 }
 
-int tfs_mount(char *diskname)
+int tfs_mount(char *diskname, const char *password)
 {
     int disk;
     int diskBlockCount;
@@ -409,11 +431,12 @@ int tfs_mount(char *diskname)
     struct stat diskInfo;
     unsigned char header[BLOCKSIZE];
     unsigned char superblock[BLOCKSIZE];
+    unsigned char key[32];
     int status;
 
     if (mountedDisk >= 0)
         return TFS_ERR_ALREADY_MOUNTED;
-    if (diskname == NULL)
+    if (diskname == NULL || password == NULL || password[0] == '\0')
         return TFS_ERR_INVALID_ARGUMENT;
 
     disk = openDisk(diskname, 0);
@@ -439,12 +462,26 @@ int tfs_mount(char *diskname)
         closeDisk(disk);
         return TFS_ERR_CORRUPT;
     }
-    if (read_fs_block(disk, 0, superblock) < 0) {
+    status = derive_key_from_password_and_header_salt(password, key,
+                                                       &header[2]);
+    if (status < 0) {
         closeDisk(disk);
+        return status;
+    }
+    if (read_fs_block(disk, 0, superblock, key) < 0) {
+        closeDisk(disk);
+        OPENSSL_cleanse(key, sizeof(key));
         return TFS_ERR_IO;
     }
     if (superblock[0] != 1 || superblock[1] != MAGIC_NUMBER) {
         closeDisk(disk);
+        OPENSSL_cleanse(key, sizeof(key));
+        return TFS_ERR_CORRUPT;
+    }
+    if (memcmp(superblock + TFS_PASSWORD_MARKER_OFFSET,
+               passwordMarker, sizeof(passwordMarker)) != 0) {
+        closeDisk(disk);
+        OPENSSL_cleanse(key, sizeof(key));
         return TFS_ERR_CORRUPT;
     }
     diskBlockCount = (int)(diskInfo.st_size / BLOCKSIZE);
@@ -452,9 +489,12 @@ int tfs_mount(char *diskname)
     if (get_u16(superblock, 4) != (unsigned int)blockCount ||
         superblock[6] >= blockCount || superblock[7] >= blockCount) {
         closeDisk(disk);
+        OPENSSL_cleanse(key, sizeof(key));
         return TFS_ERR_CORRUPT;
     }
 
+    memcpy(mountedEncryptionKey, key, sizeof(key));
+    OPENSSL_cleanse(key, sizeof(key));
     mountedDisk = disk;
     mountedBlockCount = blockCount;
     status = validate_mounted_image();
@@ -462,6 +502,7 @@ int tfs_mount(char *diskname)
         closeDisk(disk);
         mountedDisk = -1;
         mountedBlockCount = 0;
+        OPENSSL_cleanse(mountedEncryptionKey, sizeof(mountedEncryptionKey));
         return status;
     }
     return 0;
@@ -516,11 +557,13 @@ fileDescriptor tfs_openFile(char *name)
         inode[2] = superblock[6];
         memcpy(&inode[4], nameField, 11);
 
-        if (write_fs_block(mountedDisk, inodeNumber, inode) < 0)
+        if (write_fs_block(mountedDisk, inodeNumber, inode,
+                           mountedEncryptionKey) < 0)
             return TFS_ERR_IO;
 
         superblock[6] = inodeNumber;
-        if (write_fs_block(mountedDisk, 0, superblock) < 0)
+        if (write_fs_block(mountedDisk, 0, superblock,
+                           mountedEncryptionKey) < 0)
             return TFS_ERR_IO;
     }
 
@@ -582,7 +625,8 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size)
  
   inode[17] = 0;
   put_u16(inode, 15, 0);
-  if (write_fs_block(mountedDisk, fileTable[FD].inodeBlock, inode) < 0)
+  if (write_fs_block(mountedDisk, fileTable[FD].inodeBlock, inode,
+                     mountedEncryptionKey) < 0)
       return TFS_ERR_IO;
 
   for (int i = 0; i < dataBlockCount; i++) {
@@ -605,13 +649,15 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size)
           (unsigned char)(i + 1 < dataBlockCount ? dataBlocks[i + 1] : 0);
       memcpy(&block[4], buffer + offset,
              (size_t)bytesToWrite);
-      if (write_fs_block(mountedDisk, dataBlocks[i], block) < 0)
+      if (write_fs_block(mountedDisk, dataBlocks[i], block,
+                         mountedEncryptionKey) < 0)
           return TFS_ERR_IO;
   }
 
   inode[17] = (unsigned char)(dataBlockCount > 0 ? dataBlocks[0] : 0);
   put_u16(inode, 15, (unsigned int)size);
-  if (write_fs_block(mountedDisk, fileTable[FD].inodeBlock, inode) < 0)
+  if (write_fs_block(mountedDisk, fileTable[FD].inodeBlock, inode,
+                     mountedEncryptionKey) < 0)
       return TFS_ERR_IO;
 
   filePointer[FD] = 0;
@@ -658,7 +704,8 @@ int tfs_deleteFile(fileDescriptor FD)
  
   if (previous == 0) {
       superblock[6] = inode[2];
-      if (write_fs_block(mountedDisk, 0, superblock) < 0)
+      if (write_fs_block(mountedDisk, 0, superblock,
+                         mountedEncryptionKey) < 0)
           return TFS_ERR_IO;
   } else {
       unsigned char previousInode[BLOCKSIZE];
@@ -667,7 +714,8 @@ int tfs_deleteFile(fileDescriptor FD)
       if (status < 0)
           return status;
       previousInode[2] = inode[2];
-      if (write_fs_block(mountedDisk, previous, previousInode) < 0)
+      if (write_fs_block(mountedDisk, previous, previousInode,
+                         mountedEncryptionKey) < 0)
           return TFS_ERR_IO;
   }
 
@@ -716,7 +764,8 @@ int tfs_rename(fileDescriptor FD, char* newName)
         return TFS_ERR_NAME_EXISTS;
 
     memcpy(&inode[4], nameField, 11);
-    if (write_fs_block(mountedDisk, fileTable[FD].inodeBlock, inode) < 0)
+    if (write_fs_block(mountedDisk, fileTable[FD].inodeBlock, inode,
+                       mountedEncryptionKey) < 0)
         return TFS_ERR_IO;
 
     for (int i = 0; i < 256; i++) {
@@ -747,7 +796,7 @@ int tfs_displayFragments(void)
         unsigned char block[BLOCKSIZE];
         char type;
 
-        if (read_fs_block(mountedDisk, i, block) < 0)
+        if (read_fs_block(mountedDisk, i, block, mountedEncryptionKey) < 0)
             return TFS_ERR_IO;
         if (block[1] != MAGIC_NUMBER)
             return TFS_ERR_CORRUPT;
@@ -796,7 +845,7 @@ int tfs_defrag(void)
         return status;
 
     for (int i = 0; i < mountedBlockCount; i++) {
-        if (read_fs_block(mountedDisk, i, blocks[i]) < 0)
+        if (read_fs_block(mountedDisk, i, blocks[i], mountedEncryptionKey) < 0)
             return TFS_ERR_IO;
     }
 
@@ -862,7 +911,8 @@ int tfs_defrag(void)
 
     for (int i = 1; i < mountedBlockCount; i++) {
         if (blockMap[i] != 0 &&
-            write_fs_block(mountedDisk, blockMap[i], blocks[i]) < 0)
+            write_fs_block(mountedDisk, blockMap[i], blocks[i],
+                           mountedEncryptionKey) < 0)
             return TFS_ERR_IO;
     }
 
@@ -873,11 +923,12 @@ int tfs_defrag(void)
         freeBlock[1] = MAGIC_NUMBER;
         freeBlock[2] =
             (unsigned char)(i + 1 < mountedBlockCount ? i + 1 : 0);
-        if (write_fs_block(mountedDisk, i, freeBlock) < 0)
+        if (write_fs_block(mountedDisk, i, freeBlock,
+                           mountedEncryptionKey) < 0)
             return TFS_ERR_IO;
     }
 
-    if (write_fs_block(mountedDisk, 0, blocks[0]) < 0)
+    if (write_fs_block(mountedDisk, 0, blocks[0], mountedEncryptionKey) < 0)
         return TFS_ERR_IO;
 
     for (int i = 0; i < 256; i++) {
@@ -955,7 +1006,8 @@ int tfs_readByte(fileDescriptor FD, char *buffer)
 
         if (blockNumber == 0 || !valid_block_pointer(blockNumber))
             return TFS_ERR_CORRUPT;
-        if (read_fs_block(mountedDisk, blockNumber, block) < 0)
+        if (read_fs_block(mountedDisk, blockNumber, block,
+                          mountedEncryptionKey) < 0)
             return TFS_ERR_IO;
         if (block[0] != 3 || block[1] != MAGIC_NUMBER ||
             !valid_block_pointer(block[2]))
@@ -993,6 +1045,7 @@ int tfs_unmount(void)
     if (closeDisk(mountedDisk) < 0)
         return TFS_ERR_IO;
 
+    OPENSSL_cleanse(mountedEncryptionKey, sizeof(mountedEncryptionKey));
      mountedDisk = -1;
     mountedBlockCount = 0;
     memset(fileTable, 0, sizeof(fileTable));
@@ -1005,7 +1058,7 @@ static int load_superblock(unsigned char *superblock)
 {
  if (mountedDisk < 0)
      return TFS_ERR_NOT_MOUNTED;
- if (read_fs_block(mountedDisk, 0, superblock) < 0)
+ if (read_fs_block(mountedDisk, 0, superblock, mountedEncryptionKey) < 0)
      return TFS_ERR_IO;
  if (superblock[0] != 1 || superblock[1] != MAGIC_NUMBER ||
      get_u16(superblock, 4) != (unsigned int)mountedBlockCount ||
@@ -1020,7 +1073,8 @@ static int read_inode(unsigned char blockNumber, unsigned char *inode)
 {
  if (blockNumber == 0 || !valid_block_pointer(blockNumber))
      return TFS_ERR_CORRUPT;
- if (read_fs_block(mountedDisk, blockNumber, inode) < 0)
+ if (read_fs_block(mountedDisk, blockNumber, inode,
+                   mountedEncryptionKey) < 0)
      return TFS_ERR_IO;
  if (inode[0] != 2 || inode[1] != MAGIC_NUMBER ||
      !valid_block_pointer(inode[2]) ||
@@ -1041,7 +1095,8 @@ static int count_typed_chain(unsigned char firstBlock, unsigned char type,
 
         if (!valid_block_pointer(current) || total >= mountedBlockCount)
             return TFS_ERR_CORRUPT;
-        if (read_fs_block(mountedDisk, current, block) < 0)
+        if (read_fs_block(mountedDisk, current, block,
+                          mountedEncryptionKey) < 0)
             return TFS_ERR_IO;
         if (block[0] != type || block[1] != MAGIC_NUMBER ||
             !valid_block_pointer(block[2]))

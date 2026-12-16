@@ -6,7 +6,7 @@ int main(void)
     unsigned char plaintext[256] = "Hello STM32 AES!";
     unsigned char ciphertext[sizeof plaintext + EVP_MAX_BLOCK_LENGTH];
     unsigned char key[32];
-    unsigned char tweak[16] = {7};  /* Logical disk block 7 */
+    unsigned char tweak[16] = {8};  /* Logical disk block 8 */
     int written = 0;
     int final = 0;
 

@@ -12,6 +12,7 @@ static void report_error(const char *operation)
 int main(int argc, char **argv)
 {
     char *diskName = argc > 1 ? argv[1] : "tinyFSDemoDisk";
+    const char *password = "tinyfs-demo-password";
     char payload[300];
     char readback[sizeof(payload)] = {0};
     int mounted = 0;
@@ -22,11 +23,16 @@ int main(int argc, char **argv)
     for (int i = 0; i < (int)sizeof(payload); i++)
         payload[i] = (char)('a' + i % 26);
 
-    if (tfs_mkfs(diskName, DEFAULT_DISK_SIZE) < 0) {
+    if (tfs_mkfs(diskName, DEFAULT_DISK_SIZE, password) < 0) {
         report_error("format");
         goto cleanup;
     }
-    if (tfs_mount(diskName) < 0) {
+    if (tfs_mount(diskName, "incorrect-password") >= 0) {
+        mounted = 1;
+        report_error("reject incorrect password");
+        goto cleanup;
+    }
+    if (tfs_mount(diskName, password) < 0) {
         report_error("mount");
         goto cleanup;
     }
