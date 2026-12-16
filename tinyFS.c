@@ -37,6 +37,8 @@ static const unsigned char encryptionKey[32] = {
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
 };
+//scratch buffer
+unsigned char result[BLOCKSIZE + EVP_MAX_BLOCK_LENGTH];
 
 static int crypt_fs_block(int encrypt, int blockNumber,
                           const unsigned char input[BLOCKSIZE],
@@ -59,22 +61,23 @@ static int crypt_fs_block(int encrypt, int blockNumber,
         ok = EVP_EncryptInit_ex(ctx, EVP_aes_128_xts(), NULL,
                                 encryptionKey, tweak);
         if (ok == 1)
-            ok = EVP_EncryptUpdate(ctx, output, &written, input, BLOCKSIZE);
+            ok = EVP_EncryptUpdate(ctx, result, &written, input, BLOCKSIZE);
         if (ok == 1)
-            ok = EVP_EncryptFinal_ex(ctx, output + written, &final);
+            ok = EVP_EncryptFinal_ex(ctx, result + written, &final);
     } else {
         ok = EVP_DecryptInit_ex(ctx, EVP_aes_128_xts(), NULL,
                                 encryptionKey, tweak);
         if (ok == 1)
-            ok = EVP_DecryptUpdate(ctx, output, &written, input, BLOCKSIZE);
+            ok = EVP_DecryptUpdate(ctx, result, &written, input, BLOCKSIZE);
         if (ok == 1)
-            ok = EVP_DecryptFinal_ex(ctx, output + written, &final);
+            ok = EVP_DecryptFinal_ex(ctx, result + written, &final);
     }
     EVP_CIPHER_CTX_free(ctx);
 
     if (ok != 1 || written + final != BLOCKSIZE)
         return TFS_ERR_IO;
 
+    memcpy(output, result, BLOCKSIZE);
     return 0;
 }
 
