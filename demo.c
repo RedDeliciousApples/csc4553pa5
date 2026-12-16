@@ -23,21 +23,26 @@ int main(int argc, char **argv)
     for (int i = 0; i < (int)sizeof(payload); i++)
         payload[i] = (char)('a' + i % 26);
 
+    printf("Formatting %s with a demo password...\n", diskName);
     if (tfs_mkfs(diskName, DEFAULT_DISK_SIZE, password) < 0) {
         report_error("format");
         goto cleanup;
     }
+    puts("Trying to mount with an incorrect password...");
     if (tfs_mount(diskName, "incorrect-password") >= 0) {
         mounted = 1;
-        report_error("reject incorrect password");
+        report_error("incorrect password was accepted");
         goto cleanup;
     }
+    puts("Incorrect password rejected as expected.");
+
+    puts("Trying to mount with the correct password...");
     if (tfs_mount(diskName, password) < 0) {
         report_error("mount");
         goto cleanup;
     }
     mounted = 1;
-    printf("Formatted and mounted %s\n", diskName);
+    puts("Correct password accepted; filesystem mounted.");
 
     discardFD = tfs_openFile("discard");
     fileFD = tfs_openFile("report");
